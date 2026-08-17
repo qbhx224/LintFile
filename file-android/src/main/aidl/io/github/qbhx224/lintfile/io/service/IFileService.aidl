@@ -1,0 +1,54 @@
+// IFileService.aidl
+package io.github.qbhx224.lintfile.io.service;
+
+import io.github.qbhx224.lintfile.io.service.FileEntry;
+
+/**
+ * Shizuku UserService 文件服务。
+ * 服务端进程以 shell/root 身份运行(与 adb shell 同权),
+ * 直接调用 libcore 文件 API,一次 binder 往返直达文件系统。
+ * 路径由客户端原样传入(可能含零宽伪装字符,服务端不得剥离)。
+ */
+interface IFileService {
+    /**
+     * 批量探测路径属性。不存在的路径或不可访问的路径对应条目为 null。
+     */
+    FileEntry[] stat(in String[] paths);
+
+    /**
+     * 列出目录全部子项(名称/类型/大小/修改时间一次带回)。
+     * 目录不存在或不可访问时返回 null。
+     */
+    FileEntry[] listDir(in String path);
+
+    /**
+     * 打开文件返回 fd,app 端本地流式读写,零额外 IPC。
+     * mode: "r" / "w" / "rw"。失败返回 null。
+     */
+    ParcelFileDescriptor openFd(in String path, in String mode);
+
+    /**
+     * 便捷读(小文件,如 manifest/config)。maxLen 为读取上限,失败返回 null。
+     */
+    byte[] readBytes(in String path, in int maxLen);
+
+    /**
+     * 便捷写(整体覆盖)。返回是否成功。
+     */
+    boolean writeBytes(in String path, in byte[] data);
+
+    /**
+     * 原子创建空文件(已存在则失败),与 java.io.File.createNewFile 语义一致。
+     */
+    boolean createNewFile(in String path);
+
+    boolean mkdir(in String path);
+
+    boolean mkdirs(in String path);
+
+    boolean delete(in String path);
+
+    boolean deleteRecursively(in String path);
+
+    boolean rename(in String from, in String to);
+}

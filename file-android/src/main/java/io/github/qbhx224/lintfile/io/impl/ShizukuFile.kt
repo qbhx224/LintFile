@@ -9,6 +9,11 @@ import io.github.qbhx224.lintfile.io.parseLsLaOutput
 import io.github.qbhx224.lintfile.io.parseLsOutput
 import io.github.qbhx224.lintfile.io.parseStatSecondsToMillis
 import io.github.qbhx224.lintfile.io.parseStatSize
+import io.github.qbhx224.lintfile.io.service.FileEntry
+import io.github.qbhx224.lintfile.io.service.FileServiceHolder
+import io.github.qbhx224.lintfile.io.service.IFileService
+import io.github.qbhx224.lintfile.io.service.TYPE_DIR
+import io.github.qbhx224.lintfile.io.service.TYPE_FILE
 import io.github.qbhx224.lintfile.io.shell.AdbShellPublic
 import io.github.qbhx224.lintfile.io.shell.ShellException
 import io.github.qbhx224.lintfile.io.stripHiddenChar
@@ -33,6 +38,15 @@ internal fun buildDeleteRecursivelyCommand(path: String): String {
     return "[ -e $arg ] && rm -rf $arg && echo 1 || echo 0"
 }
 
+/**
+ * Shizuku 文件实现。
+ *
+ * 优先走 AIDL 用户服务([FileServiceHolder])——一次 binder 直达文件系统,
+ * 无 shell 进程与全局锁开销;服务不可用(Shizuku 未运行/未授权/启动失败)
+ * 时自动降级为 shell 命令方案,功能不丢失。
+ *
+ * 路径原样传入(含零宽伪装字符),服务端与 shell 均不得剥离。
+ */
 class ShizukuFile : LintFile {
 
     constructor(path: String) : super(path)
@@ -43,12 +57,18 @@ class ShizukuFile : LintFile {
     // 拦截的关键(FUSE 按路径拦截,shell 同样被拦),剥掉后受限目录将无法访问。
     private fun safeArg(value: String): String = value.escapeShellArg()
 
-    override fun exists(): Boolean =
-        try {
+    private val svc: IFileService?
+        get() = FileServiceHolder.ensure()
+
+    override fun exists(): Boolean {
+        val s = svc
+        if (s != null) return s.stat(arrayOf(path))[0] != null
+        return try {
             AdbShellPublic.doCmdSync("[ -e ${safeArg(path)} ] && echo 1 || echo 0") == "1"
         } catch (e: ShellException) {
             false
         }
+    }
 
     override fun getParent(): String = _file.parent?.stripHiddenChar() ?: ""
 
@@ -68,54 +88,82 @@ class ShizukuFile : LintFile {
             false
         }
 
-    override fun isDirectory(): Boolean =
-        try {
+    override fun isDirectory(): Boolean {
+        val s = svc
+        if (s != null) return s.stat(arrayOf(path))[0]?.type == TYPE_DIR
+        return try {
             AdbShellPublic.doCmdSync("[ -d ${safeArg(path)} ] && echo 1 || echo 0") == "1"
         } catch (e: ShellException) {
             false
         }
+    }
 
-    override fun isFile(): Boolean =
-        try {
+    override fun isFile(): Boolean {
+        val s = svc
+        if (s != null) return s.stat(arrayOf(path))[0]?.type == TYPE_FILE
+        return try {
             AdbShellPublic.doCmdSync("[ -f ${safeArg(path)} ] && echo 1 || echo 0") == "1"
         } catch (e: ShellException) {
             false
         }
-
-    override fun lastModified(): Long = try {
-        AdbShellPublic.doCmdSync("stat -c '%Y' ${safeArg(path)}").parseStatSecondsToMillis()
-    } catch (e: Exception) {
-        0
     }
 
-    override fun length(): Long = try {
-        AdbShellPublic.doCmdSync("stat -c '%s' ${safeArg(path)}").parseStatSize()
-    } catch (e: Exception) {
-        0
+    override fun lastModified(): Long {
+        val s = svc
+        if (s != null) return s.stat(arrayOf(path))[0]?.lastModified ?: 0
+        return try {
+            AdbShellPublic.doCmdSync("stat -c '%Y' ${safeArg(path)}").parseStatSecondsToMillis()
+        } catch (e: Exception) {
+            0
+        }
     }
 
-    override fun createNewFile(): Boolean =
-        try {
+    override fun length(): Long {
+        val s = svc
+        if (s != null) return s.stat(arrayOf(path))[0]?.size ?: 0
+        return try {
+            AdbShellPublic.doCmdSync("stat -c '%s' ${safeArg(path)}").parseStatSize()
+        } catch (e: Exception) {
+            0
+        }
+    }
+
+    override fun createNewFile(): Boolean {
+        val s = svc
+        if (s != null) return s.createNewFile(path)
+        return try {
             AdbShellPublic.doCmdSync("[ ! -e ${safeArg(path)} ] && echo -n > ${safeArg(path)} && echo 1 || echo 0") == "1"
         } catch (e: ShellException) {
             false
         }
+    }
 
-    override fun delete(): Boolean =
-        try {
+    override fun delete(): Boolean {
+        val s = svc
+        if (s != null) return s.delete(path)
+        return try {
             AdbShellPublic.doCmdSync(buildDeleteCommand(path)) == "1"
         } catch (e: ShellException) {
             false
         }
+    }
 
-    override fun deleteRecursively(): Boolean =
-        try {
+    override fun deleteRecursively(): Boolean {
+        val s = svc
+        if (s != null) return s.deleteRecursively(path)
+        return try {
             AdbShellPublic.doCmdSync(buildDeleteRecursivelyCommand(path)) == "1"
         } catch (e: ShellException) {
             false
         }
+    }
 
     override fun list(): Array<String> {
+        val s = svc
+        if (s != null) {
+            if (!isDirectory()) return arrayOf()
+            return s.listDir(path)?.map { it.name ?: "" }?.filter { it.isNotEmpty() }?.toTypedArray() ?: arrayOf()
+        }
         if (!isDirectory())
             return arrayOf()
         val cmd = "ls -a ${safeArg(path)}"
@@ -134,6 +182,14 @@ class ShizukuFile : LintFile {
     override fun listFiles(filter: (LintFile) -> Boolean): Array<LintFile> = listFiles().filter { filter(it) }.toTypedArray()
 
     override fun listFilesWithAttributes(): Array<LintFileInfo> {
+        val s = svc
+        if (s != null) {
+            if (!isDirectory()) return arrayOf()
+            // 一次 binder 调用返回整目录条目属性
+            return s.listDir(path)
+                ?.map { it.toLintFileInfo() }
+                ?.toTypedArray() ?: arrayOf()
+        }
         if (!isDirectory())
             return arrayOf()
         // 一次 shell 调用返回整目录条目,避免逐文件 stat 的串行往返
@@ -144,14 +200,19 @@ class ShizukuFile : LintFile {
         }
     }
 
-    override fun mkdirs(): Boolean =
-        try {
+    override fun mkdirs(): Boolean {
+        val s = svc
+        if (s != null) return s.mkdirs(path)
+        return try {
             AdbShellPublic.doCmdSync("mkdir -p ${safeArg(path)} && echo 1 || echo 0") == "1"
         } catch (e: ShellException) {
             false
         }
+    }
 
     override fun renameTo(dest: String): Boolean {
+        val s = svc
+        if (s != null) return s.rename(path, dest)
         val cmd = "mv -f ${safeArg(path)} ${safeArg(dest)} && echo 1 || echo 0"
         return try {
             AdbShellPublic.doCmdSync(cmd) == "1"
@@ -161,6 +222,8 @@ class ShizukuFile : LintFile {
     }
 
     fun clear(): Boolean {
+        val s = svc
+        if (s != null) return s.writeBytes(path, ByteArray(0))
         val cmd = "(echo -n > ${safeArg(path)}) && echo 1 || echo 0"
         return try {
             AdbShellPublic.doCmdSync(cmd) == "1"
@@ -169,3 +232,12 @@ class ShizukuFile : LintFile {
         }
     }
 }
+
+private fun FileEntry.toLintFileInfo(): LintFileInfo =
+    LintFileInfo(
+        name = name ?: "",
+        size = size,
+        lastModified = lastModified,
+        isDirectory = type == TYPE_DIR,
+        isFile = type == TYPE_FILE
+    )

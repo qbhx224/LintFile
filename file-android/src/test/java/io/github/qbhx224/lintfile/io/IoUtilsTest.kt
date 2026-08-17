@@ -44,6 +44,49 @@ class IoUtilsTest {
     }
 
     @Test
+    fun stripHiddenChar_removesAllZeroWidthChars() {
+        assertEquals(
+            "/storage/emulated/0/Android/data/com.x",
+            "/storage/emulated/0/A\u200Bndroid/data/com.x".stripHiddenChar()
+        )
+        assertEquals(
+            "/storage/emulated/0/Android/data/com.x",
+            "/storage/emulated/0/Android\u200C/data/com.x".stripHiddenChar()
+        )
+        assertEquals(
+            "/storage/emulated/0/Android/data/com.x",
+            "/storage/emulated/0/Android\u200D/data/com.x".stripHiddenChar()
+        )
+    }
+
+    @Test
+    fun disguisedWith_replacesFirstAndroidOnly() {
+        assertEquals(
+            "/storage/emulated/0/A\u200Bndroid/data/com.android.chrome",
+            "/storage/emulated/0/Android/data/com.android.chrome".disguisedWith("A\u200Bndroid")
+        )
+        // 包名中的 Android 不能被替换
+        assertTrue(
+            "/storage/emulated/0/A\u200Bndroid/data/com.android.chrome"
+                .disguisedWith("A\u200Bndroid").contains("com.android.chrome")
+        )
+    }
+
+    @Test
+    fun disguisedWith_noAndroidReturnsSame() {
+        val path = "/sdcard/Download/a.txt"
+        assertEquals(path, path.disguisedWith("A\u200Bndroid"))
+    }
+
+    @Test
+    fun disguisedWith_zwjVariant() {
+        assertEquals(
+            "/storage/emulated/0/Android\u200D/data/com.x",
+            "/storage/emulated/0/Android/data/com.x".disguisedWith("Android\u200D")
+        )
+    }
+
+    @Test
     fun lockedSubtreeRoot_dataPackage() {
         assertEquals(
             "/storage/emulated/0/Android/data/com.example.app",

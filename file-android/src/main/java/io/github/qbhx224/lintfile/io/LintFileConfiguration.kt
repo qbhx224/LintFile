@@ -26,12 +26,21 @@ class LintFileConfiguration {
     var useSaf: Boolean = false
 
     /**
-     * SAF 授权树 URI,由 [takePersistableUriPermission] 在授权成功后记录。
+     * SAF 授权树 URI,由 [takePersistableUriPermission] 或 [restoreSafTree] 记录。
      * 所有 SAF 路径解析均以此作为授权根,支持任意授权子树。
      */
     @Volatile
     var safTreeUri: Uri? = null
-        internal set
+
+    /**
+     * 应用重启后恢复持久化的 SAF 授权树,并启用 SAF 模式。
+     * 授权 URI 需由使用方自行持久化(如 SharedPreferences/MMKV)。
+     */
+    fun restoreSafTree(uri: Uri?) {
+        if (uri == null) return
+        this.safTreeUri = uri
+        this.useSaf = true
+    }
 
     private val shizukuListener = ShizukuUtil.onRequestPermissionResultListener
     private var listenerRegistered = false

@@ -11,6 +11,10 @@ android {
     namespace = "io.github.qbhx224.lintfile.io"
     compileSdk = 35
 
+    buildFeatures {
+        aidl = true
+    }
+
     defaultConfig {
         minSdk = 24
         targetSdk = 35

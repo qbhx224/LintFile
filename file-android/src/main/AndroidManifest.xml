@@ -15,5 +15,9 @@
             android:exported="true"
             android:permission="android.permission.INTERACT_ACROSS_USERS_FULL"
             tools:node="merge" />
+        <service
+            android:name="io.github.qbhx224.lintfile.io.service.ShizukuFileService"
+            android:exported="false"
+            tools:node="merge" />
     </application>
 </manifest>

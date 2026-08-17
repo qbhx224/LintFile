@@ -118,12 +118,21 @@ fun String.documentUriForPermissions(hide: Boolean = true): Uri {
 }
 
 /**
+ * 从已授权的 SAF 授权树 URI 反推授权根绝对路径(支持 primary 与 SD 卡卷)。
+ * 未授权时返回 null。
+ */
+internal fun LintFileConfiguration.grantedRootPath(): String? =
+    safTreeUri?.absolutePath()
+
+/**
  * 构造访问指定路径所需的 tree+document 复合 URI。
- * tree 段使用授权根,document 段使用完整目标路径,
- * 该复合 URI 可直接交给 DocumentFile.fromTreeUri 使用。
+ * tree 段优先使用已授权的 SAF 授权根(Android 13 可能只授权了
+ * `/Android/data/<包名>` 子树),未授权时回退到计算出的授权根;
+ * document 段使用完整目标路径。该复合 URI 可直接交给 DocumentFile.fromTreeUri 使用。
  */
 fun String.documentReallyUri(hide: Boolean = false): Uri {
-    val treeDocId = authorityRootPath().folderId(false)
+    val grantedRoot = LintFileConfiguration.instance.grantedRootPath()
+    val treeDocId = (grantedRoot ?: authorityRootPath()).folderId(false)
     val docId = folderId(hide)
     return Uri.Builder()
         .scheme("content")

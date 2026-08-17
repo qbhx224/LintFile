@@ -4,10 +4,12 @@ package io.github.qbhx224.lintfile.io
 
 import android.os.Build
 import android.os.Environment
+import android.os.ParcelFileDescriptor
 import io.github.qbhx224.lintfile.io.data.IoModel
 import io.github.qbhx224.lintfile.io.impl.DefaultFile
 import io.github.qbhx224.lintfile.io.impl.ShizukuFile
 import io.github.qbhx224.lintfile.io.impl.StorageAccessFrameworkFile
+import io.github.qbhx224.lintfile.io.service.FileServiceHolder
 import io.github.qbhx224.lintfile.io.shell.ShellException
 import io.github.qbhx224.lintfile.io.shell.ShellExecutor
 import java.io.File
@@ -25,11 +27,14 @@ import java.util.concurrent.TimeUnit
 import rikka.shizuku.ShizukuRemoteProcess
 
 internal const val ZERO_WIDTH_JOINER = "\u200D"
+internal const val ZERO_WIDTH_SPACE = "\u200B"
+internal const val ZERO_WIDTH_NON_JOINER = "\u200C"
 
 /**
- * 剥离路径中用于绕过 /Android/data 拦截的零宽连接符,得到真实路径
+ * 剥离路径中用于绕过 /Android/data 拦截的零宽字符,得到真实路径
  */
-internal fun String.stripHiddenChar(): String = replace(ZERO_WIDTH_JOINER, "")
+internal fun String.stripHiddenChar(): String =
+    replace(ZERO_WIDTH_JOINER, "").replace(ZERO_WIDTH_SPACE, "").replace(ZERO_WIDTH_NON_JOINER, "")
 
 /**
  * POSIX shell 单引号参数转义,杜绝命令注入
@@ -37,21 +42,91 @@ internal fun String.stripHiddenChar(): String = replace(ZERO_WIDTH_JOINER, "")
 internal fun String.escapeShellArg(): String = "'" + replace("'", "'\\''") + "'"
 
 /**
+ * 可用的零宽字符伪装变体,按设备/系统版本差异逐个探测。
+ *
+ * 不同厂商/版本的 FUSE 对零宽字符的归一化策略不同:有的放行 ZWJ(U+200D),
+ * 有的放行 ZWSP(U+200B),有的全部拦截。需自适应选择可用变体。
+ * 参考:MagicianGuo/Android-FileExplorerDemo 的 "A\u200Bndroid" 方案。
+ */
+private val disguiseVariants = arrayOf(
+    "Android$ZERO_WIDTH_JOINER",        // 原方案:ZWJ 置于 "Android" 之后
+    "Android$ZERO_WIDTH_SPACE",         // ZWSP 置于 "Android" 之后
+    "A${ZERO_WIDTH_SPACE}ndroid",       // ZWSP 置于 "A" 之后(MagicianGuo 方案)
+    "A${ZERO_WIDTH_JOINER}ndroid",      // ZWJ 置于 "A" 之后
+    "A${ZERO_WIDTH_NON_JOINER}ndroid",  // ZWNJ 置于 "A" 之后
+    "Android$ZERO_WIDTH_NON_JOINER"     // ZWNJ 置于 "Android" 之后
+)
+
+/** 卷根 -> 探测到的可用伪装变体(空串表示无可用变体,使用真实路径) */
+private val disguiseVariantCache = ConcurrentHashMap<String, String>()
+
+/**
+ * 将路径中第一个 "Android" 组件替换为指定变体。
+ * 只替换第一个:包名中的 "Android"(如 com.android.chrome)不能被替换,
+ * 否则与真实目录名不匹配,路径将无法解析。
+ */
+internal fun String.disguisedWith(variant: String): String {
+    val idx = indexOf("Android")
+    if (idx < 0) return this
+    return substring(0, idx) + variant + substring(idx + "Android".length)
+}
+
+/**
+ * 探测当前卷可用的零宽伪装变体,结果按卷缓存。
+ * 目录不存在时不缓存:应用首次访问后可能才创建目录,
+ * 缓存失败结果会导致目录创建后仍判定"不可绕过"。
+ */
+private fun findWorkingVariant(pure: String): String {
+    val volume = pure.volumeRoot()
+    if (volume == null) return ""
+    disguiseVariantCache[volume]?.let { return it }
+    val root = pure.lockedSubtreeRoot()
+    // 探测目标:
+    // - 锁定子树(如 /Android/data/<包名>):对伪装后的子树根做 list() 验证
+    // - 非子树路径(/Android/data 层级本身、/Android、media 等):定位到真正被
+    //   拦截的 /Android/data(或 obb)层级做 canRead() 验证——在未拦截的层级
+    //   (如 /Android 本身)上探测会产生"所有变体都可用"的假阳性,选错变体
+    val probeTarget: String = if (root != null) {
+        root
+    } else {
+        val idx = pure.indexOf("/Android")
+        if (idx < 0) return ""
+        val base = pure.substring(0, idx + "/Android".length)
+        when {
+            pure.startsWith("$base/data") || pure.startsWith("$base/obb") -> pure
+            else -> "$base/data"
+        }
+    }
+    // 注意:不能用 File(真实路径).exists() 做前置判断——真实路径被 FUSE 拦截时
+    // stat 同样返回 EACCES,exists() 恒为 false,会直接放弃探测(历史回归)。
+    for (variant in disguiseVariants) {
+        val f = File(probeTarget.disguisedWith(variant))
+        val usable = if (root != null) {
+            f.exists() && f.isDirectory && f.list() != null
+        } else {
+            f.canRead()
+        }
+        if (usable) {
+            disguiseVariantCache[volume] = variant
+            return variant
+        }
+    }
+    return ""
+}
+
+/**
  * 路径规范化:
- * 1. 先剥离所有零宽连接符,保证幂等(避免重复叠加导致路径不可读)
- * 2. Android 11+ 且路径位于 /Android 子树下时,探测带零宽连接符的路径是否可读,
+ * 1. 先剥离所有零宽字符,保证幂等(避免重复叠加导致路径不可读)
+ * 2. Android 11+ 且路径位于 /Android 子树下时,探测带零宽字符的路径是否可读,
  *    可读则采用该形态绕过系统对 /Android/data 的拦截
  */
 internal fun String.pathNormalize(): String {
     val pure = stripHiddenChar()
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return pure
     if (!pure.isUnderAndroidDir()) return pure
-    return if (canUseDisguisedSubtree(pure)) disguisedOf(pure) else pure
+    val variant = findWorkingVariant(pure)
+    return if (variant.isEmpty()) pure else pure.disguisedWith(variant)
 }
-
-/** /Android 路径应用零宽连接符伪装后的形态 */
-internal fun disguisedOf(pure: String): String =
-    pure.replace("Android", "Android$ZERO_WIDTH_JOINER")
 
 /**
  * 定位路径所属的"锁定子树"根目录:
@@ -74,29 +149,14 @@ internal fun String.lockedSubtreeRoot(): String? {
     return null
 }
 
-private val disguiseProbeCache = ConcurrentHashMap<String, Boolean>()
 private val safAccessCache = ConcurrentHashMap<String, Boolean>()
 
 /**
- * 判定 /Android 子树是否可通过零宽连接符伪装路径绕过拦截。
- * 以伪装后的锁定子树根目录能否成功列出为准(比 canRead 探测更可靠,
- * 部分设备 canRead 返回 true 但实际 list/open 仍被拦截),
- * 结果按子树缓存;非锁定区域回退到对目标文件本身的 canRead 探测。
+ * 判定 /Android 子树是否可通过零宽字符伪装路径绕过拦截
+ * (以伪装后的锁定子树根目录能否成功列出为准,结果按卷缓存变体)
  */
-private fun canUseDisguisedSubtree(pure: String): Boolean {
-    val root = pure.lockedSubtreeRoot()
-    if (root != null) {
-        // 目录不存在时不缓存:应用首次访问后可能才创建目录,
-        // 缓存 false 会导致目录创建后仍判定"不可绕过",需允许后续重新探测
-        disguiseProbeCache[root]?.let { return it }
-        val disguisedRoot = File(disguisedOf(root))
-        if (!disguisedRoot.exists()) return false
-        val usable = disguisedRoot.isDirectory && disguisedRoot.list() != null
-        disguiseProbeCache[root] = usable
-        return usable
-    }
-    return File(disguisedOf(pure)).canRead()
-}
+private fun canUseDisguisedSubtree(pure: String): Boolean =
+    findWorkingVariant(pure).isNotEmpty()
 
 /**
  * 创建一个通用的File
@@ -269,7 +329,48 @@ fun LintFile.openOutputStream(): OutputStream =
     }
 
 /**
- * Shizuku 文件读写通过一次性进程管道完成:
+ * 批量探测多个路径的属性,返回 路径 -> 条目(不存在/不可访问为 null)。
+ *
+ * 用户服务可用时一次 binder 往返完成(scan 场景的核心加速);
+ * 否则逐个回退到 [LintFile] 实例查询,功能不丢失。
+ */
+fun batchStat(paths: List<String>): Map<String, LintFileInfo?> {
+    if (paths.isEmpty()) return emptyMap()
+    val svc = FileServiceHolder.ensure()
+    if (svc != null) {
+        val entries = try {
+            svc.stat(paths.toTypedArray())
+        } catch (e: Exception) {
+            null
+        }
+        if (entries != null) {
+            return paths.mapIndexed { i, p -> p to entries.getOrNull(i)?.toLintFileInfo() }.toMap()
+        }
+    }
+    // 降级:逐路径查询
+    return paths.associateWith { p ->
+        val f = file(p)
+        if (f.exists()) {
+            LintFileInfo(f.name, f.length(), f.lastModified(), f.isDirectory(), f.isFile())
+        } else {
+            null
+        }
+    }
+}
+
+private fun io.github.qbhx224.lintfile.io.service.FileEntry.toLintFileInfo(): LintFileInfo =
+    LintFileInfo(
+        name = name ?: "",
+        size = size,
+        lastModified = lastModified,
+        isDirectory = type == io.github.qbhx224.lintfile.io.service.TYPE_DIR,
+        isFile = type == io.github.qbhx224.lintfile.io.service.TYPE_FILE
+    )
+
+/**
+ * Shizuku 文件读写:
+ * 优先走 AIDL 用户服务(openFd → fd 本地流式读写,零额外 IPC);
+ * 服务不可用时通过一次性进程管道完成:
  *
  * 读: `cat <path>` 进程的 stdout 经 ParcelFileDescriptor 直达应用,不落盘、不共享文件
  * 写: `sh -c "exec cat > '<path>'"` 进程,数据写入其 stdin,关闭后触发 EOF 落盘
@@ -281,7 +382,16 @@ private const val PROCESS_WAIT_TIMEOUT_MS = 5 * 60 * 1000L
 
 private fun ShizukuFile.newInputStream(): InputStream {
     if (isDirectory() || !canRead()) throw FileNotFoundException("No such file or directory: $path")
-    // path 原样传入 argv(保留零宽连接符伪装路径,shell 下同样可绕过 FUSE 拦截)
+    // 服务优先:openFd 一次 binder 返回本地 fd,后续读取零 IPC
+    FileServiceHolder.ensure()?.let { svc ->
+        val fd = try {
+            svc.openFd(path, "r")
+        } catch (e: Exception) {
+            null
+        } ?: throw FileNotFoundException("Cannot open file: $path")
+        return ParcelFileDescriptor.AutoCloseInputStream(fd)
+    }
+    // 降级:进程管道。path 原样传入 argv(保留零宽连接符伪装路径,shell 下同样可绕过 FUSE 拦截)
     val process = try {
         ShellExecutor.newProcess(arrayOf("cat", path))
     } catch (e: IOException) {
@@ -315,7 +425,17 @@ private fun ShizukuFile.newOutputStream(): OutputStream {
         throw FileNotFoundException("Cannot create file $path")
     }
 
-    // exec 让 cat 取代 sh,信号与退出码语义更清晰
+    // 服务优先:openFd 一次 binder 返回本地 fd,后续写入零 IPC
+    FileServiceHolder.ensure()?.let { svc ->
+        val fd = try {
+            svc.openFd(path, "w")
+        } catch (e: Exception) {
+            null
+        } ?: throw FileNotFoundException("Cannot open file for writing: $path")
+        return ParcelFileDescriptor.AutoCloseOutputStream(fd)
+    }
+
+    // 降级:进程管道。exec 让 cat 取代 sh,信号与退出码语义更清晰
     val cmd = "exec cat > " + path.escapeShellArg()
     val process = try {
         ShellExecutor.newProcess(arrayOf("sh", "-c", cmd))

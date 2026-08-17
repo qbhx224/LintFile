@@ -8,6 +8,7 @@ import io.github.qbhx224.lintfile.io.LintFileConfiguration
 import io.github.qbhx224.lintfile.io.LintFileInfo
 import io.github.qbhx224.lintfile.io.authorityRootPath
 import io.github.qbhx224.lintfile.io.documentReallyUri
+import io.github.qbhx224.lintfile.io.grantedRootPath
 import io.github.qbhx224.lintfile.io.primaryChildPath
 import io.github.qbhx224.lintfile.io.stripHiddenChar
 import java.io.File
@@ -108,7 +109,8 @@ class StorageAccessFrameworkFile : LintFile {
         if (childPath.isEmpty())
             return true
 
-        var current = path.authorityRootPath()
+        // 目录创建起点优先使用已授权的 SAF 授权根,保证 mkdirs 在授权子树内生效
+        var current = LintFileConfiguration.instance.grantedRootPath() ?: path.authorityRootPath()
         childPath.trimStart('/').split("/").forEach { name ->
             if (name.isNotEmpty()) {
                 current = File(current, name).absolutePath
