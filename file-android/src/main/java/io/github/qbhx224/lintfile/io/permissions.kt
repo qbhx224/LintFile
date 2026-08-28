@@ -10,7 +10,7 @@ import androidx.core.app.ActivityCompat
 import io.github.qbhx224.lintfile.io.data.IoModel
 import io.github.qbhx224.lintfile.io.data.PermissionType
 import io.github.qbhx224.lintfile.io.shell.ShizukuUtil
-import rikka.shizuku.Shizuku
+import roro.stellar.Stellar
 
 /**
  * 判断路径是否位于应用专属目录(无需任何存储权限即可读写)
@@ -41,7 +41,7 @@ fun LintFile.use(
     val context = instance.context
     when (instance.ioMode) {
         IoModel.SHIZUKU -> {
-            if (ShizukuUtil.checkPermission() && Shizuku.pingBinder()) {
+            if (ShizukuUtil.checkPermission() && Stellar.pingBinder()) {
                 granted()
             } else {
                 onRequestPermission(PermissionType.SHIZUKU)

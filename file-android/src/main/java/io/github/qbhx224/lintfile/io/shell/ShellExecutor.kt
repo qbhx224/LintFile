@@ -2,7 +2,7 @@
 // Modified by qbhx224 on 2026-08-05. See README.md and NOTICE.
 package io.github.qbhx224.lintfile.io.shell
 
-import rikka.shizuku.Shizuku
+import roro.stellar.Stellar
 import java.io.IOException
 
 object ShellExecutor {
@@ -60,7 +60,7 @@ object ShellExecutor {
     @Throws(IOException::class)
     fun getShizukuProcess(run: String = "sh"): Process? {
         val env = getEnvPath()
-        val process = startShizukuProcess(arrayOf(run), if (env != null) arrayOf(env) else null)
+        val process = startStellarProcess(arrayOf(run), if (env != null) arrayOf(env) else null)
         if (env != null) {
             val outputStream = process.outputStream
             outputStream.write("export ".toByteArray())
@@ -80,32 +80,22 @@ object ShellExecutor {
     @Throws(IOException::class)
     internal fun newProcess(cmd: Array<String>): Process {
         val env = getEnvPath()
-        return startShizukuProcess(cmd, if (env != null) arrayOf(env) else null)
+        return startStellarProcess(cmd, if (env != null) arrayOf(env) else null)
     }
 
     /**
-     * 通过反射调用 `Shizuku.newProcess`。
+     * 通过 Stellar 创建特权进程。
      *
-     * Shizuku 13.1.0 中该方法为 public,13.1.5 起改为 private(并计划在 API 14 移除),
-     * 直接调用会在高版本 Shizuku 下抛出 IllegalAccessError 导致崩溃。
-     * 反射兼容两种版本;若方法在未来的 Shizuku API 中完全移除,会抛出带明确信息的 IOException。
+     * Stellar 重新启用了 public 的 `newProcess`(Shizuku 13.1.5 起为 private),
+     * 直接调用即可;进程以 Stellar 服务的身份(ADB uid 2000 或 root uid 0)运行。
      */
     @Throws(IOException::class)
-    private fun startShizukuProcess(cmd: Array<String>, env: Array<String>?): Process {
-        try {
-            val method = Shizuku::class.java.getDeclaredMethod(
-                "newProcess",
-                Array<String>::class.java,
-                Array<String>::class.java,
-                String::class.java
-            )
-            method.isAccessible = true
-            return method.invoke(null, cmd, env, null) as Process
+    private fun startStellarProcess(cmd: Array<String>, env: Array<String>?): Process {
+        return try {
+            @Suppress("UNCHECKED_CAST")
+            Stellar.newProcess(cmd as Array<String?>, env as Array<String?>?, null)
         } catch (e: Exception) {
-            throw IOException(
-                "Cannot start Shizuku process: Shizuku.newProcess is unavailable in the current Shizuku API version",
-                e
-            )
+            throw IOException("Cannot start Stellar process: Stellar service is unavailable", e)
         }
     }
 }

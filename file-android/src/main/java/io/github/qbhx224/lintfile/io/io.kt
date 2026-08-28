@@ -24,7 +24,7 @@ import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
-import rikka.shizuku.ShizukuRemoteProcess
+import roro.stellar.StellarRemoteProcess
 
 internal const val ZERO_WIDTH_JOINER = "\u200D"
 internal const val ZERO_WIDTH_SPACE = "\u200B"
@@ -481,7 +481,7 @@ private fun ShizukuFile.newOutputStream(): OutputStream {
 private fun finishProcess(process: Process, path: String, isRead: Boolean) {
     val action = if (isRead) "read" else "write"
     try {
-        val finished = if (process is ShizukuRemoteProcess) {
+        val finished = if (process is StellarRemoteProcess) {
             process.waitForTimeout(PROCESS_WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         } else {
             process.waitFor(PROCESS_WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)

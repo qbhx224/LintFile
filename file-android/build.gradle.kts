@@ -9,7 +9,7 @@ plugins {
 
 android {
     namespace = "io.github.qbhx224.lintfile.io"
-    compileSdk = 35
+    compileSdk = 36
 
     buildFeatures {
         aidl = true
@@ -17,7 +17,7 @@ android {
 
     defaultConfig {
         minSdk = 24
-        targetSdk = 35
+        targetSdk = 36
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         consumerProguardFiles("consumer-rules.pro")
@@ -52,8 +52,7 @@ dependencies {
     api(libs.kotlinx.serialization.json)
     api(libs.androidx.documentfile)
 
-    api(libs.shizuku.api)
-    api(libs.shizuku.provider)
+    api(libs.stellar.api)
 }
 
 mavenPublishing {

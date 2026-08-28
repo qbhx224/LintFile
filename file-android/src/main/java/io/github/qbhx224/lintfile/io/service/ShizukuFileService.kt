@@ -161,11 +161,12 @@ class ShizukuFileService : IFileService.Stub() {
         }
 
     /**
-     * 处理 Shizuku 服务端的 destroy 事务(16777115):
-     * 解绑/版本变更时服务端会回调该方法,在此退出进程。
+     * 处理服务端的 destroy 事务:
+     * Shizuku 使用 16777115,Stellar 使用 0x00FFFFF1——解绑/版本变更时
+     * 服务端会回调该方法,在此退出进程。
      */
     override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
-        if (code == 16777115) {
+        if (code == 16777115 || code == 0x00FFFFF1) {
             Log.i(TAG, "destroy requested, exiting")
             Thread { System.exit(0) }.start()
             return true

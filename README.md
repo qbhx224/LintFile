@@ -205,6 +205,22 @@
 
 # 更新日志
 
+## v2.4.0
+
+- **后端迁移**: 特权 API 依赖由 Shizuku(`dev.rikka.shizuku:*`)全面迁移至 **Stellar**(`com.github.roro2239:Stellar-API`,JitPack)
+  - 背景: Android 17 上 Shizuku 未及时跟进,Stellar 作为其深度定制分支修复了相关问题(含联发科设备兼容)
+  - `Shizuku.newProcess` 反射调用 → `Stellar.newProcess` 直调(Stellar 重新启用 public API)
+  - 用户服务绑定直接驱动 Stellar 服务端协议(`IStellarService.startUserService`),并配套 binder 死亡监听
+  - 类名(`ShizukuFile`/`ShizukuUtil` 等)保留,内部实现与 manifest(`StellarProvider`)已切换
+  - ⚠️ 迁移后仅连接 Stellar 服务;消费者需在 `settings.gradle.kts` 添加 `maven { url "https://jitpack.io" }`
+- **工具链升级**: Kotlin 1.9.24 → 2.2.0(Compose 编译器切换为 Kotlin 官方插件)、AGP 8.7.3 → 8.9.2、Gradle 8.9 → 8.11.1、compileSdk/targetSdk 35 → 36
+
+## v2.3.5
+
+- **零宽多变体自适应探测**: 6 种伪装变体(ZWJ/ZWSP/ZWNJ)按设备自动选择并缓存;仅替换路径中首个 `Android` 组件,`stripHiddenChar` 兼容全部零宽字符
+- **SAF 授权根增强**: `restoreSafTree()` 支持重启恢复;`documentReallyUri()`/`mkdirs()` 优先使用已授权树(Android 13 子树授权场景)
+- **Shizuku AIDL 用户服务**: `IFileService`(批量 stat/listDir/openFd/读写/增删改),`ShizukuFile` 全部操作服务优先、shell 降级;新增 `batchStat()` 批量探测
+
 ## v2.3.4
 
 - **修复**: 零宽绕过探测对"不存在的目录"不再缓存结果——此前目录不存在时探测失败的 `false` 会被缓存,若目录之后才被创建(如应用首次启动后才建立 data 子目录),绕过判定将永久失效;现在仅在目录存在且探测有结论时才缓存
