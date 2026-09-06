@@ -76,6 +76,11 @@ class ShizukuFileService : IFileService.Stub() {
         return try {
             val osFd = Os.open(path, flags, 420)
             try {
+                // 读模式必须拒绝目录:O_RDONLY 打开目录在 Linux 上是成功的,
+                // 错误会推迟到 read() 才出现,导致调用方"打开成功、读取失败"的语义漂移。
+                if (mode != "w" && "rw" != mode && OsConstants.S_ISDIR(Os.fstat(osFd).st_mode)) {
+                    return null
+                }
                 // dup 传递 fd 给 ParcelFileDescriptor(所有权随客户端关闭释放)
                 ParcelFileDescriptor.dup(osFd)
             } finally {
@@ -159,6 +164,35 @@ class ShizukuFileService : IFileService.Stub() {
         } catch (e: Exception) {
             false
         }
+
+    override fun openFds(paths: Array<String>, mode: String): Array<ParcelFileDescriptor?> {
+        // 复用 openFd 逻辑(含目录拒绝),null 槽位 = 该文件失败
+        return Array(paths.size) { i ->
+            openFd(paths[i], mode)
+        }
+    }
+
+override fun writeBytesBatch(paths: Array<String>, data: ByteArray, lengths: IntArray): BooleanArray {
+    val len = minOf(paths.size, lengths.size)
+    // 预校验:lengths 非负且总长必须恰好等于 data 长度(否则整批返回失败,避免部分写入后错位)
+    if (lengths.any { it < 0 } || lengths.sum() != data.size) {
+        return BooleanArray(len) { false }
+    }
+    var offset = 0
+    return BooleanArray(len) { i ->
+        val fileLen = lengths[i]
+        try {
+            File(paths[i]).writeBytes(data.copyOfRange(offset, offset + fileLen))
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "writeBytesBatch failed: ${paths[i]} (${e.message})")
+            false
+        } finally {
+            // 无条件推进 offset:lengths 是权威的,任何分支失败也不能影响后续文件的写入位置
+            offset += fileLen
+        }
+    }
+}
 
     /**
      * 处理服务端的 destroy 事务:

@@ -368,6 +368,64 @@ private fun io.github.qbhx224.lintfile.io.service.FileEntry.toLintFileInfo(): Li
     )
 
 /**
+ * 批量写入小文件(数据内联,无 fd 传递开销)。
+ *
+ * 服务可用时一次 binder 事务携带 N 个文件内容,服务端本地写;
+ * 不可用时逐文件降级。返回逐文件成功标记,不抛整体异常。
+ *
+ * 调用方按累计字节 ≤ 900KB 分批。
+ */
+fun batchWriteBytes(paths: List<String>, datas: List<ByteArray>): List<Boolean> {
+    if (paths.isEmpty()) return emptyList()
+    if (paths.size != datas.size) return paths.map { false }
+    FileServiceHolder.ensure()?.let { svc ->
+        return try {
+            // 拼接所有数据 + 长度数组,一次 binder 事务传输
+            val lengths = datas.map { it.size }.toIntArray()
+            val combined = ByteArray(datas.sumOf { it.size })
+            var offset = 0
+            for (d in datas) {
+                System.arraycopy(d, 0, combined, offset, d.size)
+                offset += d.size
+            }
+            svc.writeBytesBatch(paths.toTypedArray(), combined, lengths).toList()
+        } catch (e: Exception) {
+            paths.map { false }
+        }
+    }
+    // 降级:逐文件
+    return paths.mapIndexed { i, p ->
+        try {
+            file(p).openOutputStream().use { it.write(datas[i]) }
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+}
+
+/**
+ * 批量打开文件返回 fd(一次 binder 拿 N 个 fd,无逐文件 open 往返)。
+ *
+ * 失败的文件对应 null 槽位;服务不可用时全部返回 null,
+ * 调用方对 null 项逐文件降级。
+ *
+ * 调用方按文件数 ≤ 32 分批。
+ */
+fun batchOpenFds(paths: List<String>, mode: String): List<ParcelFileDescriptor?> {
+    if (paths.isEmpty()) return emptyList()
+    FileServiceHolder.ensure()?.let { svc ->
+        return try {
+            svc.openFds(paths.toTypedArray(), mode).toList()
+        } catch (e: Exception) {
+            paths.map { null }
+        }
+    }
+    // 降级:服务不可用时无 fd 支持
+    return paths.map { null }
+}
+
+/**
  * Shizuku 文件读写:
  * 优先走 AIDL 用户服务(openFd → fd 本地流式读写,零额外 IPC);
  * 服务不可用时通过一次性进程管道完成:
@@ -381,8 +439,8 @@ private fun io.github.qbhx224.lintfile.io.service.FileEntry.toLintFileInfo(): Li
 private const val PROCESS_WAIT_TIMEOUT_MS = 5 * 60 * 1000L
 
 private fun ShizukuFile.newInputStream(): InputStream {
-    if (isDirectory() || !canRead()) throw FileNotFoundException("No such file or directory: $path")
-    // 服务优先:openFd 一次 binder 返回本地 fd,后续读取零 IPC
+    // 服务路径:预检已删除(canRead 是 shell 往返,isDirectory 是额外 binder)。
+    // openFd("r") 失败(不存在/权限/目录)统一返回 null → FileNotFoundException。
     FileServiceHolder.ensure()?.let { svc ->
         val fd = try {
             svc.openFd(path, "r")
@@ -391,7 +449,9 @@ private fun ShizukuFile.newInputStream(): InputStream {
         } ?: throw FileNotFoundException("Cannot open file: $path")
         return ParcelFileDescriptor.AutoCloseInputStream(fd)
     }
-    // 降级:进程管道。path 原样传入 argv(保留零宽连接符伪装路径,shell 下同样可绕过 FUSE 拦截)
+    // 降级路径:保留预检
+    if (isDirectory() || !canRead()) throw FileNotFoundException("No such file or directory: $path")
+    // path 原样传入 argv(保留零宽连接符伪装路径,shell 下同样可绕过 FUSE 拦截)
     val process = try {
         ShellExecutor.newProcess(arrayOf("cat", path))
     } catch (e: IOException) {
@@ -420,12 +480,9 @@ private fun ShizukuFile.newInputStream(): InputStream {
 }
 
 private fun ShizukuFile.newOutputStream(): OutputStream {
-    if (isDirectory()) throw FileNotFoundException("$path is not a file but a directory")
-    if (!exists() && !createNewFile()) {
-        throw FileNotFoundException("Cannot create file $path")
-    }
-
-    // 服务优先:openFd 一次 binder 返回本地 fd,后续写入零 IPC
+    // 服务路径:去掉 isDirectory/exists/createNewFile 预检(3 次往返)。
+    // openFd("w") = O_WRONLY|O_CREAT|O_TRUNC,一次调用覆盖"目录校验+创建+截断":
+    // 目标是目录 → 服务端 EISDIR → null;父目录缺失 → ENOENT → null;错误语义与预检一致。
     FileServiceHolder.ensure()?.let { svc ->
         val fd = try {
             svc.openFd(path, "w")
@@ -434,8 +491,13 @@ private fun ShizukuFile.newOutputStream(): OutputStream {
         } ?: throw FileNotFoundException("Cannot open file for writing: $path")
         return ParcelFileDescriptor.AutoCloseOutputStream(fd)
     }
+    // 降级路径:保留预检
+    if (isDirectory()) throw FileNotFoundException("$path is not a file but a directory")
+    if (!exists() && !createNewFile()) {
+        throw FileNotFoundException("Cannot create file $path")
+    }
 
-    // 降级:进程管道。exec 让 cat 取代 sh,信号与退出码语义更清晰
+    // exec 让 cat 取代 sh,信号与退出码语义更清晰
     val cmd = "exec cat > " + path.escapeShellArg()
     val process = try {
         ShellExecutor.newProcess(arrayOf("sh", "-c", cmd))

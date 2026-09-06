@@ -205,6 +205,16 @@
 
 # 更新日志
 
+## v2.4.2
+
+- **批量文件 API**: `IFileService` 新增 `openFds`(大文件批 fd,一次 binder 拿 N 个)与 `writeBytesBatch`(小文件数据内联,单事务带 N 个文件内容);客户端新增 `batchWriteBytes()` / `batchOpenFds()`,服务不可用自动逐文件降级
+  - 解决批量写文件时"每文件 3-4 次 binder 往返"的瓶颈(写侧去掉 isDirectory/exists/createNewFile 预检,读侧去掉 shell 预检,服务端 openFd 增加目录拒绝守卫)
+- **修复**: `writeBytesBatch` 的 offset 推进在失败分支不一致,批次中单文件失败会导致后续文件写入错位——改为预校验(lengths 非负且总长匹配)+ `finally` 无条件推进
+
+## v2.4.1
+
+- 批量文件写入拉平往返:文件写从每文件 3-4 次 binder 往返降到 1 次(服务路径预检删除,目录/权限错误由 openFd 统一返回 null)
+
 ## v2.4.0
 
 - **后端迁移**: 特权 API 依赖由 Shizuku(`dev.rikka.shizuku:*`)全面迁移至 **Stellar**(`com.github.roro2239:Stellar-API`,JitPack)

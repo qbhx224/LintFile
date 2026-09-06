@@ -51,4 +51,20 @@ interface IFileService {
     boolean deleteRecursively(in String path);
 
     boolean rename(in String from, in String to);
+
+    /**
+     * 批量打开文件返回 fd 数组,app 端各文件独立本地流式读写。
+     * 调用方按累计字节 ≤ 900KB 或文件数 ≤ 32 分批。
+     * 失败的文件对应槽位为 null(目录/不存在/权限不足),不抛整体异常。
+     * 一次 binder 往返拿 N 个 fd,省掉 N 次 open 往返。
+     */
+    ParcelFileDescriptor[] openFds(in String[] paths, in String mode);
+
+    /**
+     * 批量便捷写(小文件,数据内联)。一次事务携带多个文件内容,无 fd 传递开销。
+     * data 为所有文件内容拼接;lengths 为每文件字节长(与 paths 等长)。
+     * 逐文件成功标记(失败为 false),不抛整体异常。
+     * 调用方按累计字节 ≤ 900KB 或文件数 ≤ 64 分批。
+     */
+    boolean[] writeBytesBatch(in String[] paths, in byte[] data, in int[] lengths);
 }
