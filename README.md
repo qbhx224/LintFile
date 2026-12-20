@@ -37,7 +37,7 @@
 2. 导入lint-file依赖
    ```kotlin
    dependencies {
-       implementation("io.github.qbhx224:lint-file:2.3.0")
+       implementation("io.github.qbhx224:lint-file:3.0.0")
    }
    ```
 
@@ -182,6 +182,22 @@
          ...
          ```
 
+   * 字节/文本便捷读写与实例作用域
+      ```kotlin
+      // 便捷读写与重命名
+      val f = file("/x/xx/xxx")
+      f.writeBytes(byteArrayOf(1, 2, 3))
+      val bytes = f.readBytes()
+      f.writeText("hello lintfile")
+      val text = f.readText()
+      f.renameTo(file("/x/xx/renamed"))
+
+      // 多配置/测试隔离：使用实例作用域 LintFileScope
+      val scope = LintFileConfiguration.instance.scope() // 或 LintFileConfiguration().scope()
+      val scopedFile = scope.file("/x/xx/xxx")
+      val stats = scope.batchStat(listOf(scopedFile.path, "/x/xx/missing"))
+      ```
+
    * 批量文件操作
       ```kotlin
       // 一次调用获取目录全部子项的名称/大小/修改时间/类型
@@ -200,10 +216,49 @@
 - **访问 `/Android/data` 目录**（Android 11+ 默认限制）：
   - **NORMAL 模式**：部分设备可通过零宽连接符路径绕过系统拦截，无需任何授权；此方式依赖设备系统实现，可能随系统版本失效，不建议作为唯一方案
   - **SHIZUKU 模式**：可可靠访问任意应用的 `/Android/data/<包名>` 目录并完成增删改查，推荐用于该场景
+- **`io.impl.*` 迁移提示（v3.0.0）**：`io.github.qbhx224.lintfile.io.impl` 下的 `DefaultFile`、`ShizukuFile`、`StorageAccessFrameworkFile`、`buildDeleteCommand`、`buildDeleteRecursivelyCommand` 已标记 `@Deprecated`，请迁移至 `io.github.qbhx224.lintfile.io.backend.*` 与 `io.github.qbhx224.lintfile.io.shell.*`。
 - **Android 16**：`所有文件访问权限`（MANAGE_EXTERNAL_STORAGE）改为**安装时授予**，运行期跳转设置页不再生效；如需访问共享存储，请在安装应用时勾选
 - **`delete()` 与 `deleteRecursively()`**：`delete()` 与 `java.io.File` 语义一致，仅删除文件或空目录；递归删除整个目录树请显式调用 `deleteRecursively()`
 
 # 更新日志
+
+## v3.0.0
+
+### 架构:版本化授权层 (AccessResolver)
+
+- 新增 `access/` 包:`AccessResolver` + 6 个 `VersionStrategy`(API 24/29/30-32/33/34-35/36+)
+- `PermissionType` 扩展:`MANAGE_STORAGE_INSTALL_TIME`(Android 16 安装时授予)、`safTreeRoot`(SAF 版本感知授权树根)
+- SAF 授权树按版本截取:API 30-32 整层 `Android/data`,API 33+ 包名子目录;`authorityRootPath` 识别**任意包名**
+- Manifest:`READ maxSdk=32` / `WRITE maxSdk=29`,删除无效的 `requestLegacyExternalStorage`
+
+### 性能 Phase1
+
+- `DirDeduper`:目录创建 LRU 去重(三后端 `mkdirs` 接入)
+- `FileServiceHolder`:single-flight 绑定,`await` 移出 `synchronized`,热路径零锁
+- `AdbShell`:共享 2 线程池替代每行 `new Thread`
+
+### 性能 Phase2
+
+- AIDL 新增 `mkdirsBatch` / `createForWrite`
+- `WriteBatcher` + `ExtractSession`:解压/批量写聚合管道
+- demo 新增**性能基准页**(顶栏速度图标):对比 naive / extract / batchFd / dedup / concurrent
+
+### 修复:Android 17 NORMAL 模式 `/Android/data/<包名>` 列表为空 / 目录显示成文件 / 误弹 SAF
+
+- 零宽变体改为**按探测目标缓存**(不再按卷),避免 data 层成功污染包名子树
+- `lockedSubtreeRoot` 支持精确 `/Android/data` / `/Android/obb`
+- **SAF 覆盖改为路径级**(`isCoveredByGrantedSaf`):`useSaf` 全局开关不再被误判为任意 data 包已授权
+- `DefaultFile.listFiles*` 子项改走 **`file()` 工厂**:列出 data 层包名后,子项按零宽/SAF/Stellar 选后端,修复「目录显示成文件」
+- 锁定子树策略对齐用户偏好:**零宽 → Stellar,不自动弹 SAF**;无 Stellar 时引导 Shizuku 授权
+- API 34/36 锁定子树统一 `Privileged`(仅已有路径级 SAF 授权时为 `None`)
+
+### 结构 Phase4(同包拆分,公开 FQCN 不变)
+
+- `io.kt`(732 行)拆为:`PathOps` / `FileFactory` / `ShellOutputParse` / `BatchApis` / `LintFileStreams`
+
+### 测试
+
+- 94+ 单测:授权策略 / 路径根 / 去重 / 批量缓冲
 
 ## v2.4.2
 
