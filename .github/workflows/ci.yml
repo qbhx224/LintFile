@@ -8,8 +8,8 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -17,6 +17,6 @@ jobs:
         with:
           cmdline-tools-version: latest
       - name: Test Android library
-        run: ./gradlew :file-android:test --no-daemon
+        run: ./gradlew :file-android:test -Pandroid.useAndroidX=true -Pandroid.nonTransitiveRClass=true --no-daemon
       - name: Assemble release
-        run: ./gradlew :file-android:assembleRelease --no-daemon
+        run: ./gradlew :file-android:assembleRelease -Pandroid.useAndroidX=true -Pandroid.nonTransitiveRClass=true --no-daemon
