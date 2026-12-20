@@ -1,20 +1,20 @@
-// Modified from io.github.lumkit.io (LintFile, LGPL v2.1), original author: lumkit.
-// Modified by qbhx224 on 2026-08-05. See README.md and NOTICE.
-package io.github.qbhx224.lintfile.io
+﻿package io.github.qbhx224.lintfile.io
 
-import android.Manifest
-import android.content.pm.PackageManager
+import android.content.Context
 import android.os.Build
-import android.os.Environment
-import androidx.core.app.ActivityCompat
+import io.github.qbhx224.lintfile.io.access.AccessGrantChecker
+import io.github.qbhx224.lintfile.io.access.AccessRequirement
+import io.github.qbhx224.lintfile.io.access.AccessResolver
+import io.github.qbhx224.lintfile.io.access.IoModelParam
 import io.github.qbhx224.lintfile.io.data.IoModel
 import io.github.qbhx224.lintfile.io.data.PermissionType
+import io.github.qbhx224.lintfile.io.path.canUseDisguisedPath
+import io.github.qbhx224.lintfile.io.path.isUnderAndroidDir
+import io.github.qbhx224.lintfile.io.path.lockedSubtreeRoot
+import io.github.qbhx224.lintfile.io.path.stripHiddenChar
 import io.github.qbhx224.lintfile.io.shell.ShizukuUtil
 import roro.stellar.Stellar
 
-/**
- * 判断路径是否位于应用专属目录(无需任何存储权限即可读写)
- */
 internal fun LintFile.isAppSpecificDir(): Boolean {
     val context = LintFileConfiguration.instance.context
     val pure = path.stripHiddenChar()
@@ -26,61 +26,83 @@ internal fun LintFile.isAppSpecificDir(): Boolean {
     ).filterNotNull().any { pure.startsWith(it) }
 }
 
-/**
- * 文件权限安全作用域
- *
- * @param onRequestPermission 需要申请权限时的回调,可通过 [PermissionType] 区分权限类型。
- *                            申请完成后需重新调用本函数以重试。
- * @param granted 权限已满足时的回调,作用域内可通过 this: LintFile 调用文件操作 API
- */
+private fun AccessRequirement.toPermissionType(safTreeRoot: String? = null): PermissionType =
+    when (this) {
+        is AccessRequirement.None ->
+            error("None requirement should not trigger permission request")
+        is AccessRequirement.RuntimeStorage -> PermissionType.EXTERNAL_STORAGE
+        is AccessRequirement.ManageStorage -> PermissionType.MANAGE_STORAGE
+        is AccessRequirement.ManageStorageInstallTime -> PermissionType.MANAGE_STORAGE_INSTALL_TIME
+        is AccessRequirement.SafGrant -> PermissionType.STORAGE_ACCESS_FRAMEWORK.apply {
+            this.safTreeRoot = treeRootPath
+        }
+        is AccessRequirement.Privileged -> PermissionType.SHIZUKU
+    }
+
 fun LintFile.use(
     onRequestPermission: (PermissionType) -> Unit = {},
     granted: LintFile.() -> Unit
 ) {
     val instance = LintFileConfiguration.instance
     val context = instance.context
-    when (instance.ioMode) {
-        IoModel.SHIZUKU -> {
+    val purePath = path.stripHiddenChar()
+
+    if (instance.ioMode == IoModel.SHIZUKU) {
+        if (ShizukuUtil.checkPermission() && Stellar.pingBinder()) {
+            granted()
+        } else {
+            onRequestPermission(PermissionType.SHIZUKU)
+        }
+        return
+    }
+
+    val isAppPrivate = isAppSpecificDir()
+    val lockedRoot = purePath.lockedSubtreeRoot()
+    val needsProbe = !isAppPrivate && purePath.isUnderAndroidDir()
+    val disguiseAvailable = needsProbe && canUseDisguisedPath(purePath)
+    val safGranted = needsProbe && purePath.isCoveredByGrantedSaf()
+
+    if (lockedRoot != null && !disguiseAvailable && !safGranted) {
+        val stellarReady = try {
+            Stellar.pingBinder() && ShizukuUtil.checkPermission()
+        } catch (t: Throwable) {
+            false
+        }
+        if (stellarReady) {
+            granted()
+            return
+        }
+    }
+
+    val requirement = AccessResolver.resolve(
+        purePath = purePath,
+        sdkInt = Build.VERSION.SDK_INT,
+        isAppPrivate = isAppPrivate,
+        ioModel = when (instance.ioMode) {
+            IoModel.SHIZUKU -> IoModelParam.SHIZUKU
+            else -> IoModelParam.NORMAL
+        },
+        disguiseAvailable = disguiseAvailable,
+        safAlreadyGranted = safGranted
+    )
+
+    when (requirement) {
+        is AccessRequirement.None -> granted()
+
+        is AccessRequirement.Privileged -> {
             if (ShizukuUtil.checkPermission() && Stellar.pingBinder()) {
                 granted()
             } else {
                 onRequestPermission(PermissionType.SHIZUKU)
             }
         }
+
         else -> {
-            if (isSafDir(path)) {
-                if (path.uri(false).isInPersistedUriPermissions()) {
-                    granted()
-                } else {
-                    onRequestPermission(PermissionType.STORAGE_ACCESS_FRAMEWORK)
-                }
+            val treeForCheck = (requirement as? AccessRequirement.SafGrant)?.treeRootPath
+            if (AccessGrantChecker.isSatisfied(requirement, context, treeForCheck)) {
+                granted()
             } else {
-                when {
-                    // 应用专属目录无需任何存储权限
-                    isAppSpecificDir() -> granted()
-
-                    // Android 11+ 访问共享存储需要"所有文件访问权限"
-                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> {
-                        if (Environment.isExternalStorageManager()) {
-                            granted()
-                        } else {
-                            onRequestPermission(PermissionType.MANAGE_STORAGE)
-                        }
-                    }
-
-                    // Android 10 及以下需要读写外部存储运行时权限
-                    else -> {
-                        if (ActivityCompat.checkSelfPermission(
-                                context,
-                                Manifest.permission.WRITE_EXTERNAL_STORAGE
-                            ) == PackageManager.PERMISSION_GRANTED
-                        ) {
-                            granted()
-                        } else {
-                            onRequestPermission(PermissionType.EXTERNAL_STORAGE)
-                        }
-                    }
-                }
+                onRequestPermission(requirement.toPermissionType(treeForCheck))
             }
         }
     }

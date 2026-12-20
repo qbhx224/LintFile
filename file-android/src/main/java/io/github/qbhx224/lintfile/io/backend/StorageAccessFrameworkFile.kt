@@ -1,16 +1,18 @@
 // Modified from io.github.lumkit.io (LintFile, LGPL v2.1), original author: lumkit.
 // Modified by qbhx224 on 2026-08-05. See README.md and NOTICE.
-package io.github.qbhx224.lintfile.io.impl
+package io.github.qbhx224.lintfile.io.backend
+
+import io.github.qbhx224.lintfile.io.path.authorityRootPath
+import io.github.qbhx224.lintfile.io.path.primaryChildPath
+import io.github.qbhx224.lintfile.io.path.stripHiddenChar
+import io.github.qbhx224.lintfile.io.documentReallyUri
+import io.github.qbhx224.lintfile.io.grantedRootPath
 
 import androidx.documentfile.provider.DocumentFile
 import io.github.qbhx224.lintfile.io.LintFile
 import io.github.qbhx224.lintfile.io.LintFileConfiguration
 import io.github.qbhx224.lintfile.io.LintFileInfo
-import io.github.qbhx224.lintfile.io.authorityRootPath
-import io.github.qbhx224.lintfile.io.documentReallyUri
-import io.github.qbhx224.lintfile.io.grantedRootPath
-import io.github.qbhx224.lintfile.io.primaryChildPath
-import io.github.qbhx224.lintfile.io.stripHiddenChar
+import io.github.qbhx224.lintfile.io.batch.DirDeduper
 import java.io.File
 import java.io.FileNotFoundException
 
@@ -58,12 +60,18 @@ class StorageAccessFrameworkFile : LintFile {
         return parentFile.documentFile?.createFile("*/*", name) != null
     }
 
-    override fun delete(): Boolean =
-        this.documentFile?.delete() ?: false
+    override fun delete(): Boolean {
+        val ok = this.documentFile?.delete() ?: false
+        if (ok) DirDeduper.invalidate(path)
+        return ok
+    }
 
-    // DocumentsProvider 的 deleteDocument 对目录递归删除整个子树
-    override fun deleteRecursively(): Boolean =
-        this.documentFile?.delete() ?: false
+    // DocumentsProvider �?deleteDocument 对目录递归删除整个子树
+    override fun deleteRecursively(): Boolean {
+        val ok = this.documentFile?.delete() ?: false
+        if (ok) DirDeduper.invalidate(path)
+        return ok
+    }
 
     override fun list(): Array<String> {
         val list = ArrayList<String>()
@@ -101,15 +109,13 @@ class StorageAccessFrameworkFile : LintFile {
             )
         }?.toTypedArray() ?: arrayOf()
 
-    override fun mkdirs(): Boolean {
-        if (exists())
-            return true
+    override fun mkdirs(): Boolean = DirDeduper.ensure(path) {
+        if (exists()) return@ensure true
 
         val childPath = path.primaryChildPath()
-        if (childPath.isEmpty())
-            return true
+        if (childPath.isEmpty()) return@ensure true
 
-        // 目录创建起点优先使用已授权的 SAF 授权根,保证 mkdirs 在授权子树内生效
+        // 目录创建起点优先使用已授权的 SAF 授权�?保证 mkdirs 在授权子树内生效
         var current = LintFileConfiguration.instance.grantedRootPath() ?: path.authorityRootPath()
         childPath.trimStart('/').split("/").forEach { name ->
             if (name.isNotEmpty()) {
@@ -122,9 +128,15 @@ class StorageAccessFrameworkFile : LintFile {
                 }
             }
         }
-        return StorageAccessFrameworkFile(current).exists()
+        StorageAccessFrameworkFile(current).exists()
     }
 
-    override fun renameTo(dest: String): Boolean =
-        this.documentFile?.renameTo(File(dest).name) ?: false
+    override fun renameTo(dest: String): Boolean {
+        val ok = this.documentFile?.renameTo(File(dest).name) ?: false
+        if (ok) {
+            DirDeduper.invalidate(path)
+            DirDeduper.invalidate(dest)
+        }
+        return ok
+    }
 }

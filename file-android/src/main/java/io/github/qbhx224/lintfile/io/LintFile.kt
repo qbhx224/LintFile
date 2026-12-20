@@ -2,6 +2,8 @@
 // Modified by qbhx224 on 2026-08-05. See README.md and NOTICE.
 package io.github.qbhx224.lintfile.io
 
+import io.github.qbhx224.lintfile.io.path.pathNormalize
+
 import java.io.File
 import java.io.IOException
 
@@ -33,13 +35,13 @@ abstract class LintFile : Comparator<LintFile> {
     abstract fun isFile(): Boolean
 
     /**
-     * 文件最后修改时间,单位毫秒(与 [java.io.File.lastModified] 语义一致)。
-     * 文件不存在或获取失败时返回 0。
+     * 文件最后修改时�?单位毫秒(�?[java.io.File.lastModified] 语义一�?�?
+     * 文件不存在或获取失败时返�?0�?
      */
     abstract fun lastModified(): Long
 
     /**
-     * 文件大小,单位字节。文件不存在或获取失败时返回 0。
+     * 文件大小,单位字节。文件不存在或获取失败时返回 0�?
      */
     abstract fun length(): Long
 
@@ -49,10 +51,10 @@ abstract class LintFile : Comparator<LintFile> {
     abstract fun delete(): Boolean
 
     /**
-     * 递归删除文件或整个目录树。
+     * 递归删除文件或整个目录树�?
      *
-     * 与 [delete] 不同,该操作会删除目录内的所有内容(包括子目录),
-     * 调用前请确保目标正确,谨慎使用。
+     * �?[delete] 不同,该操作会删除目录内的所有内�?包括子目�?,
+     * 调用前请确保目标正确,谨慎使用�?
      */
     abstract fun deleteRecursively(): Boolean
 
@@ -62,10 +64,10 @@ abstract class LintFile : Comparator<LintFile> {
     abstract fun listFiles(filter: (LintFile) -> Boolean): Array<LintFile>
 
     /**
-     * 一次性批量获取所有子项的名称、大小、修改时间与类型。
+     * 一次性批量获取所有子项的名称、大小、修改时间与类型�?
      *
-     * 遍历大目录(如 app 私有目录)时,性能远优于逐项调用
-     * [isDirectory]/[length]/[lastModified],因为只发起一次底层调用。
+     * 遍历大目�?�?app 私有目录)�?性能远优于逐项调用
+     * [isDirectory]/[length]/[lastModified],因为只发起一次底层调用�?
      */
     abstract fun listFilesWithAttributes(): Array<LintFileInfo>
 

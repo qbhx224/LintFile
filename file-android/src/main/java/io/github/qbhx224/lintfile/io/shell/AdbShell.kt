@@ -1,11 +1,13 @@
-// Modified from io.github.lumkit.io (LintFile, LGPL v2.1), original author: lumkit.
-// Modified by qbhx224 on 2026-08-05. See README.md and NOTICE.
+// LintFile �?shell command runner with shared read executor.
 package io.github.qbhx224.lintfile.io.shell
 
 import android.util.Log
 import java.io.BufferedReader
 import java.io.OutputStream
 import java.nio.charset.Charset
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.locks.ReentrantLock
@@ -45,7 +47,7 @@ class AdbShell {
         if (process != null) return
         try {
             mLock.lockInterruptibly()
-            if (process != null) return // double-check after lock acquired
+            if (process != null) return
             process = ShellExecutor.getShizukuProcess()
             out = process?.outputStream
             reader = process?.inputStream?.bufferedReader()
@@ -76,10 +78,35 @@ class AdbShell {
     private val endTag = "|<<SH|"
     private val endTagBytes = "echo '$endTag'\n".toByteArray(Charset.defaultCharset())
 
+    private companion object {
+        val readExecutor = Executors.newFixedThreadPool(2) { r ->
+            Thread(r, "adb-shell-read").apply { isDaemon = true }
+        }
+    }
+
+    private fun readLineWithTimeout(br: BufferedReader, timeoutMs: Long): String? {
+        val future = try {
+            readExecutor.submit(Callable { br.readLine() })
+        } catch (e: RejectedExecutionException) {
+            throw ShellException("Shell read executor rejected", e)
+        }
+        return try {
+            future.get(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (e: TimeoutException) {
+            future.cancel(false)
+            throw ShellTimeoutException("Shell read timed out after ${timeoutMs}ms")
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            future.cancel(false)
+            throw ShellException("Interrupted while reading shell output", e)
+        } catch (e: Exception) {
+            future.cancel(false)
+            throw ShellException("Shell read error: ${e.message}", e)
+        }
+    }
+
     fun doCmdSync(cmd: String, timeoutMs: Long = 30000): String {
         getRuntimeShell()
-        // 等待锁有上限,但绝不中断正在执行的命令:kill 共享 shell 会导致
-        // 正在进行的 FIFO 传输损坏。每条命令本身有 timeoutMs 超时兜底。
         val locked = try {
             mLock.tryLock(LOCK_TIMEOUT, TimeUnit.MILLISECONDS)
         } catch (e: InterruptedException) {
@@ -96,7 +123,7 @@ class AdbShell {
                 write(endTagBytes)
                 flush()
             }
-            reader?.also {
+            reader?.also { br ->
                 shellOutputCache.clear()
                 val deadline = System.currentTimeMillis() + timeoutMs
                 while (true) {
@@ -105,17 +132,14 @@ class AdbShell {
                         tryExit()
                         throw ShellTimeoutException("Shell command timed out after ${timeoutMs}ms: $cmd")
                     }
-                    val lineFuture = java.util.concurrent.FutureTask<String> { it.readLine() }
-                    Thread(lineFuture, "adb-shell-read").start()
                     val line = try {
-                        lineFuture.get(remaining, TimeUnit.MILLISECONDS)
-                    } catch (e: TimeoutException) {
-                        lineFuture.cancel(true)
+                        readLineWithTimeout(br, remaining)
+                    } catch (e: ShellTimeoutException) {
                         tryExit()
                         throw ShellTimeoutException("Shell command timed out after ${timeoutMs}ms: $cmd")
-                    } catch (e: Exception) {
+                    } catch (e: ShellException) {
                         tryExit()
-                        throw ShellException("Shell read error: ${e.message}", e)
+                        throw e
                     }
                     if (line == null) {
                         tryExit()
@@ -126,11 +150,7 @@ class AdbShell {
                 }
             }
             return shellOutputCache.let {
-                if (it.isEmpty()) {
-                    it
-                } else {
-                    it.substring(0, it.length - 1)
-                }
+                if (it.isEmpty()) it else it.substring(0, it.length - 1)
             }.toString()
         } catch (e: ShellException) {
             throw e

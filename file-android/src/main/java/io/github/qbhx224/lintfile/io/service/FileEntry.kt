@@ -8,10 +8,8 @@ const val TYPE_DIR = 1
 const val TYPE_OTHER = 2
 
 /**
- * 文件服务条目:名称/类型/大小/修改时间。
- * 由 [IFileService.listDir] / [IFileService.stat] 一次带回,
- * 避免逐项发起 binder 调用。
- */
+ * 文件服务条目:名称/类型/大小/修改时间�? * �?[IFileService.listDir] / [IFileService.stat] 一次带�?
+ * 避免逐项发起 binder 调用�? */
 class FileEntry : Parcelable {
 
     var name: String? = null

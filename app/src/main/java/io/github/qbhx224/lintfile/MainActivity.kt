@@ -39,6 +39,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material3.AlertDialog
@@ -80,6 +81,7 @@ import io.github.qbhx224.lintfile.io.*
 import io.github.qbhx224.lintfile.io.data.IoModel
 import io.github.qbhx224.lintfile.io.data.PermissionType
 import io.github.qbhx224.lintfile.io.shell.ShizukuUtil
+import io.github.qbhx224.lintfile.bench.BenchScreen
 import io.github.qbhx224.lintfile.model.MainViewModel
 import io.github.qbhx224.lintfile.ui.theme.LintFileTheme
 import io.github.qbhx224.lintfile.util.FileSizeConverter
@@ -219,10 +221,24 @@ private fun Permission(
                 onClick = {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         if (!Environment.isExternalStorageManager()) {
-                            val intent =
-                                Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
-                            intent.data = Uri.parse("package:${activity.packageName}")
-                            activity.startActivity(intent)
+                            if (Build.VERSION.SDK_INT >= 36) {
+                                // Android 16+: 安装时授予,运行期跳设置页无效
+                                Toast.makeText(
+                                    activity,
+                                    "Android 16+ 需在系统设置中授予「所有文件访问权限」",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                                runCatching {
+                                    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                                    intent.data = Uri.parse("package:${activity.packageName}")
+                                    activity.startActivity(intent)
+                                }
+                            } else {
+                                val intent =
+                                    Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
+                                intent.data = Uri.parse("package:${activity.packageName}")
+                                activity.startActivity(intent)
+                            }
                         }
                     }
                 },
@@ -243,6 +259,8 @@ private fun Content() {
     val viewModel: MainViewModel = viewModel()
     val currentList = remember { mutableStateListOf<LintFile>() }
     val currentFile = viewModel.currentFile.collectAsStateWithLifecycle()
+    val entries by viewModel.entries.collectAsStateWithLifecycle()
+    val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
     val loadDialogState = rememberSaveable { mutableStateOf(false) }
     var columnCount by rememberSaveable { mutableIntStateOf(1) }
     var openFile by remember { mutableStateOf(currentFile.value) }
@@ -254,14 +272,25 @@ private fun Content() {
 
     var headRow by remember { mutableStateOf(Collections.synchronizedList(arrayListOf<LintFile>())) }
     val lazyRowState = rememberLazyListState()
+    var showBench by rememberSaveable { mutableStateOf(false) }
+
+    if (showBench) {
+        BenchScreen(onBack = { showBench = false })
+        return
+    }
+
+    // 同步 ViewModel 缓存列表到 UI;仅「加载中」时弹进度框
+    LaunchedEffect(entries) {
+        currentList.clear()
+        currentList.addAll(entries)
+    }
+    LaunchedEffect(isLoading) {
+        loadDialogState.value = isLoading
+    }
 
     if (loadDialogState.value) {
-        Dialog(
-            onDismissRequest = {}
-        ) {
-            Card(
-                modifier = Modifier.size(300.dp, 200.dp)
-            ) {
+        Dialog(onDismissRequest = {}) {
+            Card(modifier = Modifier.size(300.dp, 200.dp)) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center
@@ -273,36 +302,8 @@ private fun Content() {
     }
 
     LaunchedEffect(Unit) {
-        snapshotFlow { currentFile.value }
-            .onEach {
-                loadDialogState.value = true
-
-                // 加载文件列表
-                currentList.clear()
-
-                val files = it.listFiles().sortedWith(
-                    compareBy(
-                        { file -> !file.name.startsWith(".") },
-                        { file -> !file.name.startsWith("-") },
-                        { file -> !file.isDirectory() }, // 文件夹优先
-                        { file ->
-                            val firstChar = file.name.firstOrNull()
-                            when {
-                                firstChar?.isUpperCase() == true -> 0
-                                firstChar?.isLowerCase() == true -> 1
-                                else -> 2
-                            }
-                        },
-                        { file -> file.name } // 按文件名排序
-                    )
-                )
-
-                currentList.addAll(files)
-
-                loadDialogState.value = false
-            }.flowOn(Dispatchers.IO)
-            .launchIn(this)
-
+        // 首次加载;之后 push/pop 由 ViewModel 内的列表缓存决定是否重拉
+        viewModel.loadCurrent()
         snapshotFlow { currentFile.value }
             .onEach {
                 //加载文件路径
@@ -354,6 +355,15 @@ private fun Content() {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        IconButton(
+                            onClick = { showBench = true }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Speed,
+                                contentDescription = "性能基准",
+                            )
+                        }
+
                         IconButton(
                             onClick = {
                                 columnCount = if (columnCount > 1) 1 else 2
@@ -578,8 +588,28 @@ private fun Content() {
                                 }
                             }
 
+                            PermissionType.MANAGE_STORAGE_INSTALL_TIME -> {
+                                // Android 16+: 运行期无法再授予,跳设置页也无效。
+                                // 引导用户到应用详情页(部分 ROM 仍展示 All files access 开关),
+                                // 或提示重新安装时勾选。
+                                Toast.makeText(
+                                    activity,
+                                    "Android 16+ 需在系统设置中授予「所有文件访问权限」,运行时无法直接跳转授权",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                                runCatching {
+                                    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                                    intent.data = Uri.parse("package:${activity.packageName}")
+                                    activity.startActivity(intent)
+                                }
+                            }
+
                             PermissionType.STORAGE_ACCESS_FRAMEWORK -> {
-                                activity.requestAccessPermission(0x000002, openFile.path)
+                                activity.requestAccessPermission(
+                                    0x000002,
+                                    openFile.path,
+                                    permissionType.safTreeRoot
+                                )
                             }
 
                             PermissionType.SHIZUKU -> try {
@@ -606,6 +636,8 @@ private fun Content() {
                     text = when (permissionType) {
                         PermissionType.EXTERNAL_STORAGE -> activity.getString(R.string.text_permission_external_storage)
                         PermissionType.MANAGE_STORAGE -> activity.getString(R.string.text_permission_manage_storage)
+                        PermissionType.MANAGE_STORAGE_INSTALL_TIME ->
+                            "Android 16 起「所有文件访问权限」改为安装时授予。请在系统设置 → 应用信息中开启,或重新安装应用时勾选。"
                         PermissionType.STORAGE_ACCESS_FRAMEWORK -> activity.getString(R.string.text_permission_storage_access_framework)
                         PermissionType.SHIZUKU -> activity.getString(R.string.text_permission_shizuku)
                     }

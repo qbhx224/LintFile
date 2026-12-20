@@ -1,12 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>
-    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"/>
-    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+
+    <!--
+      v3 权限声明对齐 targetSdk 36:
+      - READ/WRITE_EXTERNAL_STORAGE 仅在 API ≤ 29 对共享存储有完整意义;
+        API 30+ WRITE 被忽略,API 33+ READ 被 READ_MEDIA_* 替代。
+        用 maxSdkVersion 避免向接入方 App 合并无意义权限。
+      - MANAGE_EXTERNAL_STORAGE 保留,但注意 Android 16+ 为安装时授予。
+      - 不再声明 requestLegacyExternalStorage:
+        该属性仅 targetSdk≤29 生效,本库 target 36 下是死代码;
+        是否启用 legacy 由宿主 App 的 manifest 自行决定。
+    -->
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
-    <application
-        android:requestLegacyExternalStorage="true">
+
+    <application>
         <provider
             android:name="roro.stellar.StellarProvider"
             android:authorities="${applicationId}.stellar"

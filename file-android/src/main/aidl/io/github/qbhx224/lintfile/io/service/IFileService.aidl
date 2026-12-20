@@ -67,4 +67,23 @@ interface IFileService {
      * 调用方按累计字节 ≤ 900KB 或文件数 ≤ 64 分批。
      */
     boolean[] writeBytesBatch(in String[] paths, in byte[] data, in int[] lengths);
+
+    /**
+     * 批量创建目录(等价多次 mkdir -p)。一次 binder 往返。
+     * paths[i] 为 null/空则对应槽位 false。逐项成功标记。
+     * 调用方按文件数 ≤ 256 分批(纯路径字符串,事务开销极小)。
+     */
+    boolean[] mkdirsBatch(in String[] paths);
+
+    /**
+     * 批量"确保父目录 + 创建可写文件 + 返回 fd":一次事务完成解压单文件的
+     * 全部前置操作(省掉 mkdirs + openFd 两次独立往返)。
+     *
+     * @param paths 目标文件绝对路径
+     * @param makeParents 与 paths 等长;true 时先 mkdirs 父目录
+     * @return 与 paths 等长的 fd 数组;失败槽位为 null
+     *
+     * 调用方按文件数 ≤ 32 分批(fd 传递有 binder 缓冲上限)。
+     */
+    ParcelFileDescriptor[] createForWrite(in String[] paths, in boolean[] makeParents);
 }

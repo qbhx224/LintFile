@@ -72,10 +72,10 @@ object ShellExecutor {
     }
 
     /**
-     * 启动一次性 Shizuku 进程(如 `cat` 读文件/`sh -c` 写文件)。
+     * 启动一次�?Shizuku 进程(�?`cat` 读文�?`sh -c` 写文�?�?
      *
-     * 数据经进程管道(ParcelFileDescriptor)在应用与远程进程间传输,
-     * 不依赖跨 SELinux 域的共享文件。
+     * 数据经进程管�?ParcelFileDescriptor)在应用与远程进程间传�?
+     * 不依赖跨 SELinux 域的共享文件�?
      */
     @Throws(IOException::class)
     internal fun newProcess(cmd: Array<String>): Process {
@@ -84,10 +84,10 @@ object ShellExecutor {
     }
 
     /**
-     * 通过 Stellar 创建特权进程。
+     * 通过 Stellar 创建特权进程�?
      *
-     * Stellar 重新启用了 public 的 `newProcess`(Shizuku 13.1.5 起为 private),
-     * 直接调用即可;进程以 Stellar 服务的身份(ADB uid 2000 或 root uid 0)运行。
+     * Stellar 重新启用�?public �?`newProcess`(Shizuku 13.1.5 起为 private),
+     * 直接调用即可;进程�?Stellar 服务的身�?ADB uid 2000 �?root uid 0)运行�?
      */
     @Throws(IOException::class)
     private fun startStellarProcess(cmd: Array<String>, env: Array<String>?): Process {
