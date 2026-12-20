@@ -13,7 +13,9 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
+        with:
+          cmdline-tools-version: latest
       - name: Test Android library
         run: ./gradlew :file-android:test --no-daemon
       - name: Assemble release
